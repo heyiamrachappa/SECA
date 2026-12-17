@@ -18,6 +18,8 @@ from dashboard.components.charts import (
     create_daily_trend_chart,
     create_weekday_weekend_chart,
     create_future_forecast_chart,
+    create_anomaly_scatter_chart,
+    create_anomaly_hourly_dist_chart,
     create_3d_energy_terrain_chart,
     create_grid_pulse_timelapse_chart,
     prepare_london_hour_snapshot,
@@ -337,3 +339,21 @@ def test_energy_flow_sankey_and_stress_cockpit():
     fig_curve = create_cockpit_simulation_curve_chart(sim_high_ev["sim_df"], sim_high_ev["curve_source"])
     assert isinstance(fig_curve, go.Figure)
     assert len(fig_curve.data) == 3
+
+
+def test_anomaly_scatter_handles_negative_scores():
+    """Ensure negative -decision_function scores from Z-score-only anomalies do not crash Plotly marker size."""
+    df_anom = pd.DataFrame({
+        "household_id": ["MAC001", "MAC002", "MAC003"],
+        "timestamp": ["2013-01-01 01:00:00", "2013-01-01 19:00:00", "2013-01-01 20:00:00"],
+        "consumption_kwh": [0.0, 2.5, 3.1],
+        "anomaly_category": ["LOW_CONSUMPTION", "HIGH_CONSUMPTION", "HIGH_CONSUMPTION"],
+        "anomaly_score": [-0.0578, -0.0045, 0.142],
+        "z_score": [-3.4, 3.2, 4.5],
+    })
+    fig_anom = create_anomaly_scatter_chart(df_anom)
+    assert isinstance(fig_anom, go.Figure)
+
+    df_dist = pd.DataFrame({"hour": [1, 19, 20], "HIGH_CONSUMPTION": [0, 1, 1]})
+    fig_dist = create_anomaly_hourly_dist_chart(df_dist)
+    assert isinstance(fig_dist, go.Figure)

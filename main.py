@@ -15,6 +15,11 @@ from src.ingestion.inspect_dataset import generate_inspection_report
 from src.ingestion.pyspark_ingestion import run_ingestion
 from src.preprocessing.preprocessor import run_preprocessing
 from src.analytics.consumption_analytics import run_analytics
+from src.analytics.local_pipeline import (
+    run_local_preprocessing,
+    run_local_analytics,
+    run_local_full_pipeline,
+)
 from src.forecasting.demand_forecaster import run_forecasting
 from src.anomaly_detection.detector import run_anomaly_detection
 
@@ -89,6 +94,11 @@ def main():
         action="store_true",
         help="Run in sample mode using lightweight data for fast verification."
     )
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="Use local Pandas/PyArrow engine for preprocessing & analytics (for Windows without Hadoop winutils)."
+    )
 
     args = parser.parse_args()
     config = load_config()
@@ -114,11 +124,17 @@ def main():
         spark.stop()
 
     elif args.phase == "preprocess":
-        spark, df_clean, parquet_path = run_preprocessing(sample_mode=args.sample_mode)
-        spark.stop()
+        if args.local:
+            run_local_preprocessing(sample_mode=args.sample_mode)
+        else:
+            spark, df_clean, parquet_path = run_preprocessing(sample_mode=args.sample_mode)
+            spark.stop()
 
     elif args.phase == "analytics":
-        spark = run_analytics(sample_mode=args.sample_mode)
+        if args.local:
+            run_local_analytics(sample_mode=args.sample_mode)
+        else:
+            run_analytics(sample_mode=args.sample_mode)
 
     elif args.phase == "forecast":
         run_forecasting(sample_mode=args.sample_mode)
@@ -130,7 +146,10 @@ def main():
         run_dashboard_server()
 
     elif args.phase == "all":
-        run_full_pipeline(sample_mode=args.sample_mode)
+        if args.local:
+            run_local_full_pipeline(sample_mode=args.sample_mode)
+        else:
+            run_full_pipeline(sample_mode=args.sample_mode)
 
 
 if __name__ == "__main__":

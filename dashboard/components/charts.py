@@ -313,9 +313,15 @@ def create_feature_importance_chart(df: pd.DataFrame) -> go.Figure:
 
 def create_anomaly_scatter_chart(df: pd.DataFrame) -> go.Figure:
     """Visualizes detected anomalies against normal readings."""
+    plot_df = df.copy()
+    scores = pd.to_numeric(plot_df.get("anomaly_score", 0.05), errors="coerce").fillna(0.05)
+    z_fallback = pd.to_numeric(plot_df.get("z_score", 0.0), errors="coerce").abs().fillna(0.0) * 0.05
+    # Z-score-only anomalies can have negative -decision_function scores; clamp marker sizes >= 0.02
+    plot_df["marker_size"] = np.maximum(np.where(scores > 0, scores, z_fallback), 0.02)
+
     fig = px.scatter(
-        df,
-        x=pd.to_datetime(df["timestamp"]),
+        plot_df,
+        x=pd.to_datetime(plot_df["timestamp"]),
         y="consumption_kwh",
         color="anomaly_category",
         color_discrete_map={
@@ -323,8 +329,9 @@ def create_anomaly_scatter_chart(df: pd.DataFrame) -> go.Figure:
             "HIGH_CONSUMPTION": COLOR_ALERT,
             "LOW_CONSUMPTION": COLOR_WARNING
         },
-        size="anomaly_score",
+        size="marker_size",
         size_max=12,
+        hover_data=[c for c in ["household_id", "anomaly_score", "z_score"] if c in plot_df.columns],
         opacity=0.88,
         template=CHART_THEME,
     )
@@ -340,10 +347,13 @@ def create_anomaly_scatter_chart(df: pd.DataFrame) -> go.Figure:
 
 def create_anomaly_hourly_dist_chart(df: pd.DataFrame) -> go.Figure:
     """Renders hourly distribution of anomalies."""
+    y_cols = [c for c in ["HIGH_CONSUMPTION", "LOW_CONSUMPTION"] if c in df.columns]
+    if not y_cols:
+        y_cols = list(df.columns[1:])
     fig = px.bar(
         df,
         x="hour",
-        y=["HIGH_CONSUMPTION", "LOW_CONSUMPTION"] if "HIGH_CONSUMPTION" in df.columns else df.columns[1:],
+        y=y_cols,
         template=CHART_THEME,
         color_discrete_map={"HIGH_CONSUMPTION": COLOR_ALERT, "LOW_CONSUMPTION": COLOR_WARNING}
     )
