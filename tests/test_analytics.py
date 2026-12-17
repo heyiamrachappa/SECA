@@ -32,6 +32,23 @@ def test_consumption_aggregations(spark):
     df_peaks = engine.compute_peak_demand_periods(df_sample, top_n=10)
     assert df_peaks.count() == 10
 
+    df_matrix = engine.compute_daily_hourly_matrix(df_sample)
+    assert df_matrix.count() > 0
+    assert {"date", "year", "month", "week_of_year", "hour", "total_kwh", "avg_kwh"}.issubset(set(df_matrix.columns))
+
+    df_zone_hourly, hh_zone_pdf = engine.compute_london_zone_hourly(df_sample)
+    assert df_zone_hourly.count() > 0
+    assert len(hh_zone_pdf) == 25
+    assert {"zone_id", "borough", "lat", "lon", "hour", "avg_kwh", "total_kwh"}.issubset(set(df_zone_hourly.columns))
+
+    df_seasonal = engine.compute_seasonal_hourly_profile(df_sample)
+    assert df_seasonal.count() > 0
+    assert {"season", "hour", "avg_kwh", "total_kwh"}.issubset(set(df_seasonal.columns))
+
+    df_flow = engine.compute_energy_flow_sankey(df_sample)
+    assert df_flow.count() > 0
+    assert {"tariff_type", "time_band", "consumption_tier", "total_kwh", "reading_count"}.issubset(set(df_flow.columns))
+
 
 def test_export_artifacts(spark, tmp_path):
     """Verify that export_dashboard_artifacts writes valid files."""
@@ -44,4 +61,10 @@ def test_export_artifacts(spark, tmp_path):
     assert (temp_dir / "overview_metrics.json").exists()
     assert (temp_dir / "hourly_consumption.csv").exists()
     assert (temp_dir / "daily_consumption.csv").exists()
+    assert (temp_dir / "daily_hourly_matrix.csv").exists()
+    assert (temp_dir / "london_zone_hourly.csv").exists()
+    assert (temp_dir / "household_zone_map.csv").exists()
+    assert (temp_dir / "seasonal_hourly_profile.csv").exists()
+    assert (temp_dir / "household_constellation.csv").exists()
+    assert (temp_dir / "energy_flow_sankey.csv").exists()
     assert (temp_dir / "peak_demand_periods.csv").exists()

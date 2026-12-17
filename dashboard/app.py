@@ -36,8 +36,22 @@ from dashboard.components.charts import (
     create_anomaly_scatter_chart,
     create_anomaly_hourly_dist_chart,
     create_household_profile_chart,
+    create_3d_energy_terrain_chart,
+    create_grid_pulse_timelapse_chart,
+    prepare_london_hour_snapshot,
+    create_london_grid_pydeck_map,
+    create_zone_stress_bar_chart,
+    create_calendar_heatmap_chart,
+    create_polar_clock_chart,
+    create_household_constellation_chart,
+    create_energy_flow_sankey_chart,
+    create_stress_gauge_chart,
+    create_cockpit_simulation_curve_chart,
 )
 from src.utils.config import load_config, get_project_root
+from src.analytics.spatial_mapping import build_zone_hourly_fallback_pandas
+from src.analytics.fingerprints import build_household_constellation_df
+from src.analytics.cockpit import simulate_grid_stress_metrics, build_energy_flow_fallback_pandas
 from src.analytics.custom_pipeline import (
     inspect_uploaded_file,
     run_custom_dataset_pipeline,
@@ -439,6 +453,54 @@ def load_dashboard_data(sample_mode: bool = False, source_mode: str = None):
         anom_dist_file = base_dir / "anomaly_hourly_distribution.csv"
         data["anomaly_dist"] = pd.read_csv(anom_dist_file) if anom_dist_file.exists() else None
 
+        daily_hourly_file = base_dir / "daily_hourly_matrix.csv"
+        data["daily_hourly"] = pd.read_csv(daily_hourly_file) if daily_hourly_file.exists() else None
+
+        zone_hourly_file = base_dir / "london_zone_hourly.csv"
+        if zone_hourly_file.exists():
+            data["london_zone_hourly"] = pd.read_csv(zone_hourly_file)
+        else:
+            data["london_zone_hourly"] = build_zone_hourly_fallback_pandas(
+                data.get("hh_hourly"), data.get("hh_summary")
+            )
+
+        hh_zone_file = base_dir / "household_zone_map.csv"
+        data["hh_zone_map"] = pd.read_csv(hh_zone_file) if hh_zone_file.exists() else None
+
+        seasonal_file = base_dir / "seasonal_hourly_profile.csv"
+        if seasonal_file.exists():
+            data["seasonal_hourly"] = pd.read_csv(seasonal_file)
+        elif data.get("daily_hourly") is not None and "month" in data["daily_hourly"].columns:
+            dh = data["daily_hourly"].copy()
+            dh["season"] = dh["month"].map({
+                12: "Winter", 1: "Winter", 2: "Winter",
+                3: "Spring", 4: "Spring", 5: "Spring",
+                6: "Summer", 7: "Summer", 8: "Summer",
+                9: "Autumn", 10: "Autumn", 11: "Autumn",
+            })
+            data["seasonal_hourly"] = (
+                dh.groupby(["season", "hour"], as_index=False)
+                .agg(avg_kwh=("avg_kwh", "mean"), total_kwh=("total_kwh", "sum"))
+            )
+        else:
+            data["seasonal_hourly"] = None
+
+        const_file = base_dir / "household_constellation.csv"
+        if const_file.exists():
+            data["constellation"] = pd.read_csv(const_file)
+        else:
+            data["constellation"] = build_household_constellation_df(
+                data.get("hh_summary"), data.get("hh_hourly")
+            )
+
+        flow_file = base_dir / "energy_flow_sankey.csv"
+        if flow_file.exists():
+            data["energy_flow"] = pd.read_csv(flow_file)
+        else:
+            data["energy_flow"] = build_energy_flow_fallback_pandas(
+                data.get("hh_summary"), data.get("hourly"), data.get("anomaly_summary")
+            )
+
         custom_meta_file = base_dir / "custom_metadata.json"
         if custom_meta_file.exists():
             with open(custom_meta_file, "r") as f:
@@ -538,7 +600,7 @@ def render_custom_upload_panel(has_existing_custom: bool):
                         progress_callback=_update_progress,
                     )
                     load_dashboard_data.clear()
-                    st.success("✅ Full analytics complete! Explore all 6 sections using the sidebar.")
+                    st.success("✅ Full analytics complete! Explore all 10 sections using the sidebar.")
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Pipeline error: {exc}")
@@ -584,6 +646,10 @@ def main():
         "Navigation",
         [
             "📊 Overview",
+            "🌐 Grid Pulse (3D)",
+            "🗺️ London 3D Grid Map",
+            "✨ Visual Intelligence",
+            "⚡ Energy Flow & Stress Cockpit",
             "📈 Consumption Analytics",
             "🔮 Demand Forecasting",
             "🚨 Anomaly Detection",
@@ -720,6 +786,453 @@ def main():
                 st.info(
                     "**Regional Context:** This data represents historical London household electricity readings collected by UK Power Networks (Nov 2011 – Feb 2014). It is strictly presented as London smart meter telemetry."
                 )
+
+    # =========================================================================
+    # SECTION A2: GRID PULSE (3D ENERGY TERRAIN & TIME-LAPSE)
+    # =========================================================================
+    elif navigation_page == "🌐 Grid Pulse (3D)":
+        render_header_banner(
+            title="GRID PULSE · 3D ENERGY TERRAIN & TIME-LAPSE",
+            subtitle="Interactive rotatable 3D load ridges, deep nocturnal valleys, and chronological seasonal replay with anomaly sparks.",
+            badge=banner_badge,
+            right_tag=banner_right,
+        )
+
+        daily_hourly = data.get("daily_hourly")
+        if daily_hourly is None or daily_hourly.empty:
+            st.warning(
+                "⚠️ `daily_hourly_matrix.csv` was not found in the current summary directory. "
+                "Re-run analytics (`python main.py --phase analytics --sample-mode`) or re-process your uploaded dataset to unlock Grid Pulse."
+            )
+        else:
+            ctrl1, ctrl2, ctrl3 = st.columns([2, 2, 1.5])
+            with ctrl1:
+                metric_label = st.selectbox(
+                    "Terrain Elevation Metric (Z-Axis)",
+                    ["Average Load (kWh / interval)", "Total Grid Load (kWh)"],
+                    index=0,
+                )
+                metric_col = "total_kwh" if "Total" in metric_label else "avg_kwh"
+            with ctrl2:
+                granularity = st.selectbox(
+                    "Timeline Resolution (Y-Axis / Replay)",
+                    ["Auto", "Daily", "Weekly", "Monthly"],
+                    index=0,
+                )
+            with ctrl3:
+                has_anomalies = data.get("anomalies") is not None and not data["anomalies"].empty
+                show_anomalies = st.checkbox(
+                    "Overlay Anomaly Sparks",
+                    value=has_anomalies,
+                    disabled=not has_anomalies,
+                )
+
+            anom_df = data.get("anomalies") if show_anomalies else None
+            fig_terrain, resolved_gran = create_3d_energy_terrain_chart(
+                daily_hourly,
+                df_anomalies=anom_df,
+                granularity=granularity,
+                metric_col=metric_col,
+                show_anomalies=show_anomalies,
+            )
+            fig_timelapse, _ = create_grid_pulse_timelapse_chart(
+                daily_hourly,
+                df_anomalies=anom_df,
+                granularity=granularity,
+                metric_col=metric_col,
+                show_anomalies=show_anomalies,
+            )
+
+            peak_val = float(daily_hourly[metric_col].max())
+            valley_val = float(daily_hourly[metric_col].min())
+            ratio = (peak_val / valley_val) if valley_val > 0 else 0.0
+            n_days = int(daily_hourly["date"].nunique()) if "date" in daily_hourly.columns else len(daily_hourly) // 24
+            n_sparks = int(len(anom_df)) if anom_df is not None else 0
+
+            k1, k2, k3, k4, k5 = st.columns(5)
+            with k1:
+                render_metric_card("Terrain Peak", f"{peak_val:,.3f} kWh", "Highest Ridge")
+            with k2:
+                render_metric_card("Terrain Valley", f"{valley_val:,.3f} kWh", "Deepest Trough")
+            with k3:
+                render_metric_card("Peak / Valley Ratio", f"{ratio:,.1f}×" if ratio > 0 else "N/A", "Load Swing")
+            with k4:
+                render_metric_card("Active Resolution", resolved_gran, f"{n_days:,} Days Covered")
+            with k5:
+                render_metric_card("Anomaly Sparks", f"{n_sparks:,}", "3D & Replay Overlay")
+
+            st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+            st.plotly_chart(fig_terrain, use_container_width=True)
+            st.caption("Tip: Drag to rotate the 3D energy terrain, scroll to zoom, and hover over any ridge or crimson diamond spark for exact telemetry.")
+
+            st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
+            st.plotly_chart(fig_timelapse, use_container_width=True)
+            st.info(
+                "**Grid Pulse Replay:** Press **▶ Play** to animate how the 24-hour diurnal load wave shifts chronologically relative to the overall baseline (dashed line), highlighting period peak surges (blue) and flagged anomaly sparks (crimson)."
+            )
+
+    # =========================================================================
+    # SECTION A3: LONDON 3D GRID MAP (PYDECK TIME-SLIDER EXTRUDED TOWERS)
+    # =========================================================================
+    elif navigation_page == "🗺️ London 3D Grid Map":
+        render_header_banner(
+            title="LONDON 3D GRID MAP · SPATIAL LOAD TOWERS",
+            subtitle="Dark-mode extruded 3D energy pillars across Greater London districts with live 00:00-23:00 playback and anomaly stress pulses.",
+            badge=banner_badge,
+            right_tag=banner_right,
+        )
+
+        zone_hourly = data.get("london_zone_hourly")
+        if zone_hourly is None or zone_hourly.empty:
+            st.warning(
+                "⚠️ Spatial zone aggregations were not found. "
+                "Re-run analytics (`python main.py --phase analytics --sample-mode`) or re-process your dataset."
+            )
+        else:
+            spatial_src = (
+                str(zone_hourly["spatial_source"].iloc[0])
+                if "spatial_source" in zone_hourly.columns and not zone_hourly.empty
+                else "deterministic_district_proxy"
+            )
+            if spatial_src == "acorn_metadata":
+                st.info(
+                    "**Spatial Scope (ACORN Group Aggregation):** Because UK Power Networks anonymized exact household GPS coordinates for privacy, 3D towers represent **ACORN socioeconomic group aggregations** joined from `informations_households.csv` and anchored to Greater London district centroids."
+                )
+            else:
+                st.info(
+                    "**Spatial Scope (Anonymized District Proxy):** Because UK Power Networks anonymized exact household GPS coordinates (and `informations_households.csv` is not attached in this view), meter IDs are deterministically grouped across **18 Greater London borough centroids** for spatial visualization."
+                )
+
+            c1, c2, c3, c4 = st.columns([2.2, 1.8, 1.4, 1.4])
+            with c1:
+                selected_hour = st.slider(
+                    "Time of Day (00:00 - 23:00)",
+                    min_value=0,
+                    max_value=23,
+                    value=19,
+                    format="%02d:00",
+                )
+            with c2:
+                map_metric_label = st.selectbox(
+                    "Tower Elevation Metric",
+                    ["Average Load (kWh / interval)", "Total Grid Load (kWh)"],
+                    index=0,
+                )
+                map_metric_col = "total_kwh" if "Total" in map_metric_label else "avg_kwh"
+            with c3:
+                tower_scale = st.slider("3D Tower Scale", min_value=0.5, max_value=2.0, value=1.0, step=0.1)
+            with c4:
+                stress_thresh = st.slider("Stress Pulse (%)", min_value=0.5, max_value=10.0, value=2.0, step=0.5)
+
+            snapshot = prepare_london_hour_snapshot(
+                zone_hourly,
+                selected_hour=selected_hour,
+                df_anomalies=data.get("anomalies"),
+                df_hh_zone_map=data.get("hh_zone_map"),
+                metric_col=map_metric_col,
+                tower_height_scale=tower_scale,
+                stress_threshold_pct=stress_thresh,
+            )
+
+            if snapshot.empty:
+                st.warning(f"No spatial telemetry recorded for {selected_hour:02d}:00.")
+            else:
+                top_row = snapshot.iloc[0]
+                stress_count = int((snapshot["stress_level"] != "NORMAL").sum())
+                crit_count = int((snapshot["stress_level"] == "CRITICAL").sum())
+
+                k1, k2, k3, k4 = st.columns(4)
+                with k1:
+                    render_metric_card("Peak Borough", str(top_row["borough"]), f"{selected_hour:02d}:00 UTC")
+                with k2:
+                    render_metric_card("Peak Zone Load", str(top_row["load_formatted"]), f"ACORN: {top_row['acorn_group']}")
+                with k3:
+                    render_metric_card("Stress Pulse Zones", f"{stress_count} / {len(snapshot)}", f"{crit_count} Critical")
+                with k4:
+                    render_metric_card("Active Zones", f"{len(snapshot)}", f"{int(snapshot['household_count'].sum()):,} Meters")
+
+                st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+                deck = create_london_grid_pydeck_map(snapshot, selected_hour=selected_hour)
+                st.pydeck_chart(deck, use_container_width=True, height=560)
+                st.caption(
+                    "Tower Legend: Electric Violet = Normal Diurnal Load · Warm Amber = Elevated Anomaly Activity · Crimson Halo = Critical Anomaly Stress Pulse. Hold Shift + Drag to tilt/rotate."
+                )
+
+                st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+                col_bar, col_tbl = st.columns([3, 2])
+                with col_bar:
+                    st.plotly_chart(
+                        create_zone_stress_bar_chart(snapshot, selected_hour=selected_hour, metric_col=map_metric_col),
+                        use_container_width=True,
+                    )
+                with col_tbl:
+                    st.subheader(f"Zone Telemetry ({selected_hour:02d}:00)")
+                    display_cols = ["borough", "acorn_group", "load_formatted", "household_count", "anomaly_events", "stress_level"]
+                    st.dataframe(snapshot[display_cols], use_container_width=True, height=420)
+
+    # =========================================================================
+    # SECTION A4: VISUAL INTELLIGENCE (CALENDAR, POLAR CLOCK & CONSTELLATION)
+    # =========================================================================
+    elif navigation_page == "✨ Visual Intelligence":
+        render_header_banner(
+            title="VISUAL INTELLIGENCE · ENERGY FINGERPRINTS",
+            subtitle="Multi-year calendar heatmaps, 24-hour radial polar clocks, and PCA household constellations for behavioral pattern discovery.",
+            badge=banner_badge,
+            right_tag=banner_right,
+        )
+
+        tab_cal, tab_polar, tab_const = st.tabs([
+            "📅 Calendar Heatmap", "🕰️ 24-Hour Polar Clock", "🌌 Household Constellation"
+        ])
+
+        with tab_cal:
+            df_daily = data.get("daily")
+            if df_daily is None or df_daily.empty:
+                st.warning("Daily summary data is unavailable.")
+            else:
+                avail_years = sorted(pd.to_datetime(df_daily["date"]).dt.year.unique().tolist())
+                c1, c2 = st.columns([2, 1.5])
+                with c1:
+                    cal_metric_label = st.selectbox(
+                        "Calendar Intensity Metric",
+                        ["Daily Peak Half-Hour (kWh)", "Daily Total Load (kWh)", "Daily Mean Load (kWh)"],
+                        index=0,
+                    )
+                    cal_metric_map = {
+                        "Daily Peak Half-Hour (kWh)": "peak_half_hour_kwh",
+                        "Daily Total Load (kWh)": "total_kwh",
+                        "Daily Mean Load (kWh)": "avg_kwh",
+                    }
+                    cal_metric = cal_metric_map[cal_metric_label]
+                with c2:
+                    year_choices = ["All Years"] + [str(y) for y in avail_years]
+                    sel_year = st.selectbox("Calendar Year Scope", year_choices, index=0)
+
+                fig_cal = create_calendar_heatmap_chart(
+                    df_daily, metric_col=cal_metric, selected_year=sel_year
+                )
+                st.plotly_chart(fig_cal, use_container_width=True)
+
+                peak_day_row = df_daily.loc[df_daily[cal_metric].idxmax()]
+                st.info(
+                    f"**Peak Intensity Day:** `{peak_day_row['date']}` ({peak_day_row['day_name']}) recorded **{peak_day_row[cal_metric]:,.3f} kWh** ({cal_metric_label})."
+                )
+
+        with tab_polar:
+            polar_mode = st.radio(
+                "Polar Comparison Mode",
+                ["Weekday vs. Weekend", "Seasonal (Winter vs. Summer)", "Compare Two Households"],
+                horizontal=True,
+            )
+            series_dict = {}
+            polar_title = "24-Hour Radial Polar Clock"
+
+            if polar_mode == "Weekday vs. Weekend":
+                df_wd = data.get("weekday_weekend")
+                if df_wd is not None and not df_wd.empty:
+                    for dt_label in ["Weekday", "Weekend"]:
+                        sub = df_wd[df_wd["day_type"] == dt_label]
+                        if not sub.empty:
+                            series_dict[dt_label] = sub
+                polar_title = "24-Hour Polar Clock · Weekday vs. Weekend"
+
+            elif polar_mode == "Seasonal (Winter vs. Summer)":
+                df_seas = data.get("seasonal_hourly")
+                if df_seas is not None and not df_seas.empty:
+                    available_seasons = df_seas["season"].unique().tolist()
+                    preferred = [s for s in ["Winter", "Summer", "Spring", "Autumn"] if s in available_seasons]
+                    if "Winter" in preferred and "Summer" in preferred:
+                        chosen_seasons = ["Winter", "Summer"]
+                    else:
+                        chosen_seasons = preferred
+                        if len(chosen_seasons) == 1:
+                            st.info(
+                                f"Only **{chosen_seasons[0]}** readings exist in this dataset's date horizon; showing available seasonal curve."
+                            )
+                    for s_name in chosen_seasons:
+                        series_dict[s_name] = df_seas[df_seas["season"] == s_name]
+                polar_title = "24-Hour Polar Clock · Seasonal Comparison"
+
+            else:
+                df_hh_hr = data.get("hh_hourly")
+                if df_hh_hr is not None and not df_hh_hr.empty:
+                    hh_list = sorted(df_hh_hr["household_id"].unique().tolist())
+                    p1, p2 = st.columns(2)
+                    with p1:
+                        hh_a = st.selectbox("Household A", hh_list, index=0)
+                    with p2:
+                        hh_b = st.selectbox("Household B", hh_list, index=min(1, len(hh_list) - 1))
+                    series_dict[f"Household {hh_a}"] = df_hh_hr[df_hh_hr["household_id"] == hh_a]
+                    if hh_b != hh_a:
+                        series_dict[f"Household {hh_b}"] = df_hh_hr[df_hh_hr["household_id"] == hh_b]
+                    polar_title = f"24-Hour Polar Clock · {hh_a} vs {hh_b}"
+
+            if series_dict:
+                st.plotly_chart(
+                    create_polar_clock_chart(series_dict, title=polar_title),
+                    use_container_width=True,
+                )
+            else:
+                st.warning("No hourly breakdown data available for the selected polar mode.")
+
+        with tab_const:
+            df_const = data.get("constellation")
+            if df_const is None or df_const.empty:
+                st.warning("Household constellation data is unavailable for this dataset.")
+            else:
+                c1, c2, c3 = st.columns([2, 2, 1.5])
+                with c1:
+                    color_choice = st.selectbox(
+                        "Color Starfield By",
+                        ["Behavioral Load Cluster", "Tariff Type", "Flagged Anomaly Count"],
+                        index=0,
+                    )
+                    color_col = {
+                        "Behavioral Load Cluster": "cluster_label",
+                        "Tariff Type": "tariff_type",
+                        "Flagged Anomaly Count": "anomaly_count",
+                    }[color_choice]
+                with c2:
+                    dim_mode = st.radio("Projection Dimensions", ["2D Starfield", "3D Starfield"], horizontal=True)
+                with c3:
+                    outlier_cnt = int((df_const["is_extreme_consumer"] == True).sum()) if "is_extreme_consumer" in df_const.columns else 0
+                    render_metric_card("Extreme Outliers", f"{outlier_cnt}", f"of {len(df_const)} Meters")
+
+                fig_const = create_household_constellation_chart(
+                    df_const,
+                    df_anomalies=data.get("anomalies"),
+                    color_by=color_col,
+                    is_3d=("3D" in dim_mode),
+                )
+                st.plotly_chart(fig_const, use_container_width=True)
+
+                outliers_df = df_const[df_const["is_extreme_consumer"] == True]
+                if not outliers_df.empty:
+                    st.subheader("Isolated Extreme Consumers (Outer Constellation Ring)")
+                    st.dataframe(
+                        outliers_df[["household_id", "tariff_type", "cluster_label", "total_kwh", "avg_kwh", "max_kwh", "pca_distance"]].head(25),
+                        use_container_width=True,
+                    )
+
+    # =========================================================================
+    # SECTION A5: ENERGY FLOW SANKEY & LIVE TRANSFORMER-STRESS COCKPIT
+    # =========================================================================
+    elif navigation_page == "⚡ Energy Flow & Stress Cockpit":
+        render_header_banner(
+            title="ENERGY FLOW & TRANSFORMER STRESS COCKPIT",
+            subtitle="Interactive grid kWh flow tracing (Tariff → Time Band → Consumption Tier) paired with live EV, solar, and peak-shaving stress gauges.",
+            badge=banner_badge,
+            right_tag=banner_right,
+        )
+
+        # 1. Interactive Energy-Flow Sankey
+        st.subheader("Grid Energy-Flow Sankey")
+        df_flow = data.get("energy_flow")
+        if df_flow is not None and not df_flow.empty:
+            st.plotly_chart(create_energy_flow_sankey_chart(df_flow), use_container_width=True)
+
+            total_flow_kwh = float(df_flow["total_kwh"].sum())
+            peak_flow_kwh = float(df_flow[df_flow["time_band"].str.contains("Peak", na=False) & ~df_flow["time_band"].str.contains("Off-Peak", na=False)]["total_kwh"].sum())
+            anom_flow_kwh = float(df_flow[df_flow["consumption_tier"] == "Anomalous"]["total_kwh"].sum())
+
+            f1, f2, f3 = st.columns(3)
+            with f1:
+                render_metric_card("Total Flow Traced", f"{total_flow_kwh:,.1f} kWh", "All Tariffs")
+            with f2:
+                peak_pct = (peak_flow_kwh / total_flow_kwh * 100.0) if total_flow_kwh > 0 else 0.0
+                render_metric_card("Peak Window Share", f"{peak_pct:.1f}%", f"{peak_flow_kwh:,.1f} kWh (17:00-22:59)")
+            with f3:
+                anom_pct = (anom_flow_kwh / total_flow_kwh * 100.0) if total_flow_kwh > 0 else 0.0
+                render_metric_card("Anomalous Tier Flow", f"{anom_pct:.2f}%", f"{anom_flow_kwh:,.1f} kWh")
+        else:
+            st.warning("Energy-flow Sankey summary is unavailable for this dataset.")
+
+        st.markdown("---")
+
+        # 2. Live Transformer-Stress Cockpit
+        st.subheader("Live Grid Stress Simulator & Neon Cockpit")
+        s1, s2, s3, s4 = st.columns(4)
+        with s1:
+            ev_pct = st.slider("EV Adoption Surge (%)", min_value=0, max_value=100, value=20, step=5)
+        with s2:
+            solar_pct = st.slider("Rooftop Solar Offset (%)", min_value=0, max_value=60, value=15, step=5)
+        with s3:
+            shave_pct = st.slider("Peak-Shaving Response (%)", min_value=0, max_value=40, value=10, step=5)
+        with s4:
+            headroom_pct = st.slider("Transformer Headroom (%)", min_value=5, max_value=50, value=20, step=5)
+
+        sim_res = simulate_grid_stress_metrics(
+            overview=overview,
+            df_hourly=data.get("hourly"),
+            df_future_forecast=data.get("forecast_future"),
+            anomaly_summary=data.get("anomaly_summary"),
+            ev_adoption_pct=ev_pct,
+            solar_offset_pct=solar_pct,
+            peak_shaving_pct=shave_pct,
+            transformer_headroom_pct=headroom_pct,
+        )
+
+        g1, g2, g3 = st.columns(3)
+        with g1:
+            st.plotly_chart(
+                create_stress_gauge_chart(
+                    title="Transformer Load %",
+                    value=sim_res["transformer_load_pct"],
+                    reference=sim_res["baseline_transformer_load_pct"],
+                    min_val=0.0,
+                    max_val=130.0,
+                    suffix="%",
+                    warn_thresh=80.0,
+                    crit_thresh=95.0,
+                ),
+                use_container_width=True,
+            )
+        with g2:
+            st.plotly_chart(
+                create_stress_gauge_chart(
+                    title="Peak-to-Average Ratio",
+                    value=sim_res["peak_to_avg_ratio"],
+                    reference=sim_res["baseline_peak_to_avg"],
+                    min_val=1.0,
+                    max_val=3.5,
+                    suffix="×",
+                    warn_thresh=1.8,
+                    crit_thresh=2.3,
+                ),
+                use_container_width=True,
+            )
+        with g3:
+            st.plotly_chart(
+                create_stress_gauge_chart(
+                    title="Anomalies / 1K Readings",
+                    value=sim_res["anomalies_per_1k"],
+                    reference=sim_res["baseline_anomalies_per_1k"],
+                    min_val=0.0,
+                    max_val=60.0,
+                    suffix=" /1K",
+                    warn_thresh=25.0,
+                    crit_thresh=40.0,
+                ),
+                use_container_width=True,
+            )
+
+        if sim_res["transformer_load_pct"] >= 100.0:
+            st.error(
+                f"🚨 **Transformer Overload Alert:** Simulated evening peak ({sim_res['simulated_peak_kwh']:,.2f} kWh) exceeds rated capacity ({sim_res['rated_capacity_kwh']:,.2f} kWh) at **{sim_res['transformer_load_pct']}%**. Increase Peak-Shaving Demand Response or Transformer Headroom."
+            )
+        elif sim_res["transformer_load_pct"] >= 85.0:
+            st.warning(
+                f"⚠️ **Elevated Thermal Stress:** Simulated transformer load is **{sim_res['transformer_load_pct']}%** of rated capacity ({sim_res['rated_capacity_kwh']:,.2f} kWh)."
+            )
+        else:
+            st.success(
+                f"✅ **Grid Operating Within Safe Margin:** Peak load is **{sim_res['transformer_load_pct']}%** of rated capacity ({sim_res['rated_capacity_kwh']:,.2f} kWh)."
+            )
+
+        st.plotly_chart(
+            create_cockpit_simulation_curve_chart(sim_res["sim_df"], curve_source=sim_res["curve_source"]),
+            use_container_width=True,
+        )
 
     # =========================================================================
     # SECTION B: CONSUMPTION ANALYTICS
@@ -919,6 +1432,11 @@ def main():
             "Daily Consumption Trend": data.get("daily"),
             "Monthly Summary": data.get("monthly"),
             "Weekday vs Weekend": data.get("weekday_weekend"),
+            "Seasonal Hourly Profile": data.get("seasonal_hourly"),
+            "Daily-Hourly Terrain Matrix": data.get("daily_hourly"),
+            "London Zone Hourly Grid": data.get("london_zone_hourly"),
+            "Household PCA Constellation": data.get("constellation"),
+            "Energy Flow Sankey Matrix": data.get("energy_flow"),
             "Peak Demand Events": data.get("peaks"),
             "Household Summary": data.get("hh_summary"),
             "Forecasting Actual vs Predicted": data.get("forecast_comp"),
